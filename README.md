@@ -1,11 +1,11 @@
-# DIAL 
+# DIAL
 
 
 <div align="center">
   <img src="https://d2640ba2-a-c2dc72bd-s-sites.googlegroups.com/a/dial-multiscreen.org/dial/home/dial-icon.png?attachauth=ANoY7cr5UqoJK0l_igjP6UR00xVd51_0WW3flff7HsLb5tsJfASpJJeNY5AMTs_5CYqqspoLOzYTy8ep8_aXzmLFps9-UIFpkepxOwv5m2JeIWl3Rf-9KSDUI12nYakfHmQY9PThoIqJNwom9BO3DWDX_lhDHU55JWJS427P5UjpoiR3N2p02vnpR5ABHNBpTGfQnKkHvZHpXskH6J5hJ6LRg1rn2Jx0SA%3D%3D&attredirects=0"><br><br>
 </div>
 
-**DI**scovery **A**nd **L**aunch—is a simple protocol that second-screen devices can use to discover and launch apps on first-screen devices. 
+**DI**scovery **A**nd **L**aunch—is a simple protocol that second-screen devices can use to discover and launch apps on first-screen devices.
 
 [DIAL page](http://www.dial-multiscreen.org/) |
 [DIAL protocol spec](http://www.dial-multiscreen.org/dial-protocol-specification)
@@ -127,10 +127,36 @@ server/tests/js_tests/tests folder.
 This reference does not provide code for sleeping an app, so
 tests that involve sleeping an app will fail.
 
+### Standalone Node.js DIAL control-point runner
+The `server/tests/js_tests/dialConformance.js` script behaves like a basic
+mobile DIAL controller. It discovers a device with SSDP, retrieves its device
+description and `Application-URL`, then validates the configured application's
+status response. It uses only Node.js built-in modules and requires Node.js 18
+or newer.
+
+Run discovery and status checks without changing app state. The friendly name
+is read from each SSDP device's description and matched exactly, ignoring case:
+```
+node server/tests/js_tests/dialConformance.js --friendly-name "Living Room TV" --app YouTube
+```
+
+Run the app lifecycle tests with a YouTube launch payload:
+```
+node server/tests/js_tests/dialConformance.js --friendly-name "Living Room TV" --app YouTube --payload "v=<video-id>" --run-lifecycle
+```
+
+Lifecycle mode may stop an already-running app to establish a clean baseline,
+then launches, hides (if supported), and stops it. It requires `allowStop=true`
+and leaves the app stopped. If multiple devices advertise the same friendly
+name, the runner reports the matching IP addresses and does not choose one.
+When no friendly name is supplied, exactly one readable DIAL device must be
+visible. Use `--interface <IPv4>` to select a local multicast interface when
+the host has multiple network adapters.
+
 There is also a test suite for lightly testing how the implementation handles edge cases.
 this can be run with:
 ```
-server/tests/js_tests/tests$ node testEdgeCases.js 
+server/tests/js_tests/tests$ node testEdgeCases.js
 
 Usage: node testEdgeCases.js[options]
 
