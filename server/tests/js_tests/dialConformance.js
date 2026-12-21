@@ -14,7 +14,8 @@ Options:
   --app <name>                Application name (default: YouTube)
   --payload <text>            Launch payload, e.g. "v=<YouTube-video-id>"
   --run-lifecycle             Run launch, hide, and stop tests (mutates DUT state)
-  --client-dial-ver <version> Status query version (default: 2.1)
+    --client-dial-ver <version> Client version in status query (default: 2.2)
+    --expected-dial-ver <version> Expected server dialVer (default: 2.2)
   --discovery-ms <ms>         SSDP discovery window (default: 4000)
   --timeout-ms <ms>           HTTP and state-poll timeout (default: 8000)
   --interface <ipv4>          Local interface for SSDP multicast
@@ -27,7 +28,8 @@ function parseArgs(args) {
     const options = {
         app: "YouTube",
         payload: "",
-        clientDialVer: "2.1",
+        clientDialVer: "2.2",
+        expectedDialVer: "2.2",
         discoveryMs: 4000,
         timeoutMs: 8000,
         runLifecycle: false
@@ -37,6 +39,7 @@ function parseArgs(args) {
         "--app": "app",
         "--payload": "payload",
         "--client-dial-ver": "clientDialVer",
+        "--expected-dial-ver": "expectedDialVer",
         "--discovery-ms": "discoveryMs",
         "--timeout-ms": "timeoutMs",
         "--interface": "interface"
@@ -187,13 +190,16 @@ function xmlAttribute(attributes, name) {
     return match ? match[2] : null;
 }
 
-function parseStatus(xml, appName) {
+function parseStatus(xml, appName, expectedDialVer) {
     const service = xml.match(/<(?:[\w.-]+:)?service\b([^>]*)>/i);
     const options = xml.match(/<(?:[\w.-]+:)?options\b([^>]*)\/?\s*>/i);
     const link = xml.match(/<(?:[\w.-]+:)?link\b([^>]*)\/?\s*>/i);
     assert(service, "Status XML has no service element");
     assert(xmlAttribute(service[1], "xmlns") === "urn:dial-multiscreen-org:schemas:dial",
         "Status XML has an unexpected DIAL namespace");
+    const dialVer = xmlAttribute(service[1], "dialVer");
+    assert(dialVer === expectedDialVer,
+        `Server dialVer mismatch: expected ${expectedDialVer}, received ${dialVer || "missing"}`);
 
     const name = xmlText(xml, "name");
     const state = xmlText(xml, "state");
@@ -203,7 +209,7 @@ function parseStatus(xml, appName) {
     const allowStop = xmlAttribute(options[1], "allowStop");
     assert(allowStop === "true" || allowStop === "false", "Status XML has no valid allowStop option");
 
-    const result = { name, state, allowStop };
+    const result = { name, state, allowStop, dialVer };
     if (link && xmlAttribute(link[1], "rel") === "run") {
         result.runHref = xmlAttribute(link[1], "href");
         assert(result.runHref, "Status run link has no href");
@@ -219,21 +225,21 @@ function runUrlFromStatus(status, appUrl) {
     return status.runHref ? new URL(status.runHref, appUrl).href : null;
 }
 
-async function getStatus(appUrl, appName, clientDialVer, timeoutMs) {
+async function getStatus(appUrl, appName, clientDialVer, expectedDialVer, timeoutMs) {
     const statusUrl = new URL(appUrl);
     statusUrl.searchParams.set("clientDialVer", clientDialVer);
     const response = await request(statusUrl, "GET", { Accept: "text/xml" }, null, timeoutMs);
     assert(response.statusCode === 200, `Status GET returned HTTP ${response.statusCode}`);
     const contentType = String(response.headers["content-type"] || "").toLowerCase();
     assert(contentType.includes("xml"), `Status GET returned non-XML Content-Type: ${contentType || "missing"}`);
-    return parseStatus(response.body, appName);
+    return parseStatus(response.body, appName, expectedDialVer);
 }
 
-async function waitForState(appUrl, appName, clientDialVer, expected, timeoutMs) {
+async function waitForState(appUrl, appName, clientDialVer, expectedDialVer, expected, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     let lastState = "unknown";
     while (Date.now() < deadline) {
-        const status = await getStatus(appUrl, appName, clientDialVer, timeoutMs);
+        const status = await getStatus(appUrl, appName, clientDialVer, expectedDialVer, timeoutMs);
         lastState = status.state;
         if (lastState === expected) return status;
         await new Promise((resolve) => setTimeout(resolve, 500));
@@ -270,14 +276,14 @@ async function runLifecycle(options, appUrl, initialStatus) {
         assert(instanceUrl, "Cannot establish stopped baseline: status has no run link");
         const response = await stop(instanceUrl, options.timeoutMs);
         assert(response.statusCode === 200, `Baseline stop returned HTTP ${response.statusCode}, expected 200`);
-        await waitForState(appUrl, options.app, options.clientDialVer, "stopped", options.timeoutMs);
+        await waitForState(appUrl, options.app, options.clientDialVer, options.expectedDialVer, "stopped", options.timeoutMs);
         reportPass("stop existing app to establish a clean baseline");
     }
 
     try {
         instanceUrl = await launch(appUrl, options.payload, options.timeoutMs);
         reportPass(`launch ${options.app} (payload bytes: ${Buffer.byteLength(options.payload, "utf8")})`);
-        await waitForState(appUrl, options.app, options.clientDialVer, "running", options.timeoutMs);
+        await waitForState(appUrl, options.app, options.clientDialVer, options.expectedDialVer, "running", options.timeoutMs);
         reportPass("status transitions to running");
 
         const hideResponse = await request(hideUrl(instanceUrl), "POST", {}, null, options.timeoutMs);
@@ -285,11 +291,11 @@ async function runLifecycle(options, appUrl, initialStatus) {
             console.log("SKIP  hide is not implemented by this app/server (HTTP 501)");
         } else {
             assert(hideResponse.statusCode === 200, `Hide POST returned HTTP ${hideResponse.statusCode}, expected 200 or 501`);
-            await waitForState(appUrl, options.app, options.clientDialVer, "hidden", options.timeoutMs);
+            await waitForState(appUrl, options.app, options.clientDialVer, options.expectedDialVer, "hidden", options.timeoutMs);
             reportPass("hide app and observe hidden status");
 
             instanceUrl = await launch(appUrl, options.payload, options.timeoutMs);
-            await waitForState(appUrl, options.app, options.clientDialVer, "running", options.timeoutMs);
+            await waitForState(appUrl, options.app, options.clientDialVer, options.expectedDialVer, "running", options.timeoutMs);
             reportPass("launch from hidden state and observe running status");
         }
     } finally {
@@ -297,7 +303,7 @@ async function runLifecycle(options, appUrl, initialStatus) {
             const response = await stop(instanceUrl, options.timeoutMs);
             assert(response.statusCode === 200 || response.statusCode === 404,
                 `Final stop returned unexpected HTTP ${response.statusCode}`);
-            await waitForState(appUrl, options.app, options.clientDialVer, "stopped", options.timeoutMs);
+            await waitForState(appUrl, options.app, options.clientDialVer, options.expectedDialVer, "stopped", options.timeoutMs);
             reportPass("stop app and observe stopped status");
         }
     }
@@ -352,8 +358,9 @@ async function main() {
     reportPass(`retrieved device description and Application-URL ${appsUrl.href}`);
 
     const appUrl = new URL(encodeURIComponent(options.app), appsUrl).href;
-    const initialStatus = await getStatus(appUrl, options.app, options.clientDialVer, options.timeoutMs);
-    reportPass(`GET ${options.app} status: ${initialStatus.state}, allowStop=${initialStatus.allowStop}`);
+    const initialStatus = await getStatus(appUrl, options.app, options.clientDialVer,
+        options.expectedDialVer, options.timeoutMs);
+    reportPass(`GET ${options.app} status: ${initialStatus.state}, dialVer=${initialStatus.dialVer}, allowStop=${initialStatus.allowStop}`);
 
     if (options.runLifecycle) {
         await runLifecycle(options, appUrl, initialStatus);

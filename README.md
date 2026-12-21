@@ -139,6 +139,10 @@ is read from each SSDP device's description and matched exactly, ignoring case:
 ```
 node server/tests/js_tests/dialConformance.js --friendly-name "Living Room TV" --app YouTube
 ```
+The runner expects the status XML to advertise server `dialVer="2.2"` and
+queries as client version 2.2 by default. Use `--client-dial-ver` to test a
+different client version, or `--expected-dial-ver` when testing a different
+server protocol version.
 
 Run the app lifecycle tests with a YouTube launch payload:
 ```
